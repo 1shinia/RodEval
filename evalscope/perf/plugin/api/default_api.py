@@ -14,6 +14,54 @@ from evalscope.utils.logger import get_logger
 logger = get_logger()
 
 
+def _parse_chat_delta(delta: Any) -> tuple[str, bool]:
+    """Return concatenable text and whether a chat delta carries observable output.
+
+    Mirrors upstream EvalScope: ``content`` and reasoning (``reasoning_content``
+    with a ``reasoning`` fallback) are text output; tool-call and structured
+    reasoning payloads only affect timing, not the concatenated text.
+    """
+    if not isinstance(delta, dict):
+        return '', False
+
+    content_value = delta.get('content')
+    content = content_value if isinstance(content_value, str) else ''
+
+    reasoning_value = delta.get('reasoning_content')
+    if not isinstance(reasoning_value, str) or not reasoning_value:
+        reasoning_value = delta.get('reasoning')
+    reasoning = reasoning_value if isinstance(reasoning_value, str) else ''
+
+    text = content + reasoning
+    if text:
+        return text, True
+
+    tool_calls = delta.get('tool_calls')
+    if isinstance(tool_calls, list):
+        for call in tool_calls:
+            function = call.get('function') if isinstance(call, dict) else None
+            if isinstance(function, dict) and any(
+                isinstance(function.get(key), str) and function[key] for key in ('name', 'arguments')
+            ):
+                return '', True
+
+    function_call = delta.get('function_call')
+    if isinstance(function_call, dict) and any(
+        isinstance(function_call.get(key), str) and function_call[key] for key in ('name', 'arguments')
+    ):
+        return '', True
+
+    reasoning_details = delta.get('reasoning_details')
+    if isinstance(reasoning_details, list):
+        for detail in reasoning_details:
+            if not isinstance(detail, dict):
+                continue
+            if any(isinstance(detail.get(key), str) and detail[key] for key in ('text', 'summary')):
+                return '', True
+
+    return '', False
+
+
 class StreamedResponseHandler:
     """Handles streaming HTTP responses by accumulating chunks until complete
     messages are available."""
@@ -122,28 +170,20 @@ class DefaultApiPlugin(ApiPluginBase):
                                     data = json.loads(chunk)
 
                                     if choices := data.get('choices'):
-                                        # TTFC is a transport/protocol diagnostic: the first
-                                        # SSE choice chunk may be role-only and contain no token.
-                                        if output.first_chunk_latency == 0.0:
-                                            output.first_chunk_latency = timestamp - st
-
                                         first_choice = choices[0]
                                         if data.get('object') == 'text_completion':
                                             content = first_choice.get('text') or ''
-                                            has_generated_delta = bool(content)
+                                            has_output = bool(content)
                                         else:
                                             delta = first_choice.get('delta', {}) or {}
-                                            content = (delta.get('content') or '') + (delta.get('reasoning_content') or '')
-                                            # Tool/function-call deltas are generated model output
-                                            # even when there is no textual content.
-                                            has_generated_delta = bool(
-                                                content or delta.get('tool_calls') or delta.get('function_call')
-                                            )
+                                            content, has_output = _parse_chat_delta(delta)
 
-                                        if has_generated_delta:
+                                        if has_output:
+                                            # First output token (TTFT); role-only/empty
+                                            # chunks are skipped so TTFT reflects real output.
                                             if first_generated_timestamp is None:
                                                 first_generated_timestamp = timestamp
-                                                output.first_token_latency = timestamp - st
+                                                output.first_chunk_latency = timestamp - st
                                             elif most_recent_generated_timestamp is not None:
                                                 output.inter_chunk_latency.append(
                                                     timestamp - most_recent_generated_timestamp
@@ -187,10 +227,9 @@ class DefaultApiPlugin(ApiPluginBase):
                         timestamp = time.perf_counter()
                         output.completed_time = timestamp
                         output.query_latency = timestamp - st
-                        # For non-stream, first chunk/token can only be observed
+                        # For non-stream, first token can only be observed
                         # when the complete response is available.
                         output.first_chunk_latency = output.query_latency
-                        output.first_token_latency = output.query_latency
 
                         if isinstance(payload, dict):
                             # Extract generated text from choices
@@ -231,7 +270,6 @@ class DefaultApiPlugin(ApiPluginBase):
                         output.completed_time = timestamp
                         output.query_latency = timestamp - st
                         output.first_chunk_latency = output.query_latency
-                        output.first_token_latency = output.query_latency
                         output.generated_text = raw
                         output.response_messages.append(raw)
                         output.success = True

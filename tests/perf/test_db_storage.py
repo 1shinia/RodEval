@@ -73,13 +73,13 @@ def test_create_result_table_upgrades_legacy_shape(tmp_path):
     columns = {r[1] for r in con.execute('PRAGMA table_info(result)')}
     assert {
         'request_id', 'status_code', 'error', 'trace_id', 'turn_index', 'cached_tokens',
-        'first_token_latency', 'inter_chunk_latencies',
+        'inter_chunk_latencies',
     } <= columns
     assert con.execute('SELECT MAX(version) FROM benchmark_schema').fetchone()[0] == RESULT_SCHEMA_VERSION
     migrated = con.execute(
-        'SELECT first_token_latency, inter_chunk_latencies FROM result'
+        'SELECT inter_chunk_latencies FROM result'
     ).fetchone()
-    assert migrated == (0.1, '[0.02, 0.03]')
+    assert migrated == ('[0.02, 0.03]',)
     con.close()
 
 

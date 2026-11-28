@@ -16,8 +16,7 @@ def test_one_token_response_has_no_tpot():
     data = BenchmarkData(
         success=True,
         query_latency=0.20,
-        first_chunk_latency=0.02,
-        first_token_latency=0.10,
+        first_chunk_latency=0.10,  # TTFT
         prompt_tokens=10,
         completion_tokens=1,
     )
@@ -25,12 +24,11 @@ def test_one_token_response_has_no_tpot():
     assert data.time_per_output_token is None
 
 
-def test_tpot_uses_first_generated_token_not_first_sse_chunk():
+def test_tpot_uses_ttft():
     data = BenchmarkData(
         success=True,
         query_latency=0.30,
-        first_chunk_latency=0.02,  # e.g. role-only SSE event
-        first_token_latency=0.10,
+        first_chunk_latency=0.10,  # TTFT
         prompt_tokens=10,
         completion_tokens=3,
     )
@@ -43,9 +41,9 @@ def test_tpot_excludes_protocol_tail_after_last_generated_token():
         success=True,
         start_time=100.0,
         completed_time=100.50,      # includes usage/DONE tail
-        last_generated_time=100.30, # last actual generated token
+        last_generated_time=100.30,  # last actual generated token
         query_latency=0.50,
-        first_token_latency=0.10,
+        first_chunk_latency=0.10,  # TTFT
         prompt_tokens=10,
         completion_tokens=3,
     )
@@ -59,7 +57,7 @@ def test_sse_chunk_count_is_not_used_as_speculative_decode_telemetry():
         start_time=1.0,
         completed_time=1.4,
         query_latency=0.4,
-        first_token_latency=0.1,
+        first_chunk_latency=0.1,  # TTFT
         prompt_tokens=10,
         completion_tokens=9,
         chunk_times=[1.1, 1.2, 1.3],
@@ -68,36 +66,17 @@ def test_sse_chunk_count_is_not_used_as_speculative_decode_telemetry():
     assert data.decoded_tokens_per_iter is None
 
 
-def test_ttft_average_excludes_successful_zero_token_responses():
-    acc = MetricsAccumulator()
-    with_token = BenchmarkData(
-        success=True, start_time=0.0, completed_time=0.2, query_latency=0.2,
-        first_chunk_latency=0.02, first_token_latency=0.10,
-        prompt_tokens=10, completion_tokens=1,
-    )
-    zero_token = BenchmarkData(
-        success=True, start_time=0.0, completed_time=0.1, query_latency=0.1,
-        first_chunk_latency=0.01, first_token_latency=None,
-        prompt_tokens=10, completion_tokens=0,
-    )
-    acc.update(with_token, _Plugin())
-    acc.update(zero_token, _Plugin())
-    assert math.isclose(acc.to_result().avg_first_token_latency, 0.10)
-
-
-
-def test_zero_token_response_has_no_ttft_even_if_adapter_set_nonstream_latency():
+def test_zero_token_response_has_no_tpot():
     data = BenchmarkData(
         success=True,
         query_latency=0.20,
         first_chunk_latency=0.20,
-        first_token_latency=0.20,
         prompt_tokens=10,
         completion_tokens=0,
     )
     data.finalize(_Plugin())
-    assert data.first_token_latency is None
     assert data.time_per_output_token is None
+
 
 def test_percentiles_use_linear_interpolation_not_off_by_one_indexing():
     values = list(range(100))

@@ -151,7 +151,7 @@ class TraceAccumulator:
             _TraceTurn(
                 start_time=data.start_time,
                 completed_time=data.completed_time,
-                ttft=data.first_token_latency,
+                ttft=data.first_chunk_latency,
                 latency=data.query_latency,
                 prompt_tokens=data.prompt_tokens or 0,
                 completion_tokens=data.completion_tokens or 0,

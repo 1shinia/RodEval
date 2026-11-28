@@ -34,9 +34,7 @@ class BenchmarkData:
     # --- Derived timing (populated by finalize) ---
     query_latency: float = 0.0
     first_chunk_latency: float = 0.0
-    """Time to the first protocol/data chunk. Diagnostic only; not TTFT."""
-    first_token_latency: Optional[float] = None
-    """Time to the first non-empty generated token/delta. This is the TTFT source."""
+    """Time to the first output token/delta. This is the TTFT source."""
     last_generated_time: Optional[float] = None
     """Absolute perf-counter timestamp of the last generated-content chunk.
 
@@ -46,7 +44,7 @@ class BenchmarkData:
     time_per_output_token: Optional[float] = None
     """TPOT in seconds. Undefined for responses with fewer than two output tokens."""
     inter_chunk_latency: List[float] = field(default_factory=list)
-    """Intervals between generated SSE chunks. This is ICL, not true token-level ITL."""
+    """Intervals between generated SSE chunks. Reported as ITL; not true token-level ITL."""
     max_gpu_memory_cost: float = 0.0
     """Optional *client-process* CUDA allocator peak, not remote server GPU memory."""
 
@@ -111,24 +109,16 @@ class BenchmarkData:
                 self.response_messages, request=self.request
             )
 
-        # A successful response with zero generated tokens has no TTFT.
-        # Non-stream adapters initially set first_token_latency to E2E latency
-        # because token timing is unobservable until parsing completes; clear
-        # that synthetic value once token usage proves no token was generated.
-        if self.completion_tokens is not None and self.completion_tokens <= 0:
-            self.first_token_latency = None
-
         # TPOT = decode_span / (output_len - 1). A one-token response
         # has no inter-token decoding interval, so TPOT is intentionally None.
         if self.completion_tokens and self.completion_tokens > 1:
-            # Non-stream responses set both first-token and first-chunk latency
-            # to the total query latency (see default_api.py), so TTFT/TPOT are
-            # not observable — report None (not-applicable) rather than 0.0.
-            if (self.first_token_latency == self.query_latency
-                    and self.first_chunk_latency == self.query_latency):
+            # Non-stream responses set first_chunk_latency to the total query
+            # latency (see default_api.py), so TTFT/TPOT are not observable —
+            # report None (not-applicable) rather than 0.0.
+            if self.first_chunk_latency == self.query_latency:
                 self.time_per_output_token = None
             else:
-                ttft = self.first_token_latency if self.first_token_latency is not None else self.first_chunk_latency
+                ttft = self.first_chunk_latency
                 decode_end_latency = self.query_latency
                 if (
                     self.last_generated_time is not None
@@ -197,8 +187,6 @@ class MetricsAccumulator:
     # --- Cumulative sums (all use total_ prefix) ---
     total_latency: float = 0.0
     total_first_chunk_latency: float = 0.0
-    total_first_token_latency: float = 0.0
-    n_ttft_samples: int = 0
     total_prompt_tokens: int = 0
     total_completion_tokens: int = 0
     total_time_per_output_token: float = 0.0
@@ -267,9 +255,6 @@ class MetricsAccumulator:
 
             self.total_latency += data.query_latency
             self.total_first_chunk_latency += data.first_chunk_latency
-            if data.first_token_latency is not None:
-                self.total_first_token_latency += data.first_token_latency
-                self.n_ttft_samples += 1
             self.total_prompt_tokens += data.prompt_tokens or 0
             self.total_completion_tokens += data.completion_tokens or 0
             if data.time_per_output_token is not None:
@@ -285,13 +270,12 @@ class MetricsAccumulator:
                 # Bucket TTFT by turn position so cold prefill vs warm prefix-cache
                 # turns can be reported separately. Single-turn runs (input_num_turns
                 # == 0) are skipped to keep cold/warm distinction meaningful.
-                if data.first_token_latency is not None:
-                    if data.is_first_turn:
-                        self.total_first_turn_ttft += data.first_token_latency
-                        self.n_first_turn += 1
-                    else:
-                        self.total_subsequent_turn_ttft += data.first_token_latency
-                        self.n_subsequent_turn += 1
+                if data.is_first_turn:
+                    self.total_first_turn_ttft += data.first_chunk_latency
+                    self.n_first_turn += 1
+                else:
+                    self.total_subsequent_turn_ttft += data.first_chunk_latency
+                    self.n_subsequent_turn += 1
             # Token-level cache accumulator: include *every* turn that has
             # cached_tokens set (turn 1 contributes 0 to numerator but its
             # prompt_tokens still count in the denominator).
@@ -346,16 +330,6 @@ class MetricsAccumulator:
         try:
             avg_latency = _safe_div(self.total_latency, n)
             avg_first_chunk_latency = _safe_div(self.total_first_chunk_latency, n)
-            avg_first_token_latency = _safe_div(self.total_first_token_latency, self.n_ttft_samples, default=0.0)
-            # Embedding/rerank APIs never produce output tokens, so no TTFT
-            # sample is ever recorded; fall back to first-chunk (== full E2E
-            # latency for one-shot APIs) so the summary stays readable instead
-            # of collapsing to 0.0.  This also preserves the legacy report
-            # value for the pathological all-zero-token LLM run (model
-            # returning empty bodies); semantically-sound runs still use the
-            # real first-token latency.
-            if self.n_ttft_samples == 0 and n > 0:
-                avg_first_token_latency = avg_first_chunk_latency
             avg_prompt_tokens = _safe_div(self.total_prompt_tokens, n)
             avg_completion_tokens = _safe_div(self.total_completion_tokens, n)
             avg_time_per_output_token = (
@@ -405,7 +379,7 @@ class MetricsAccumulator:
                 'This is likely caused by all requests returning empty responses. '
                 'Please check the model service and ensure it is returning valid responses.'
             )
-            avg_latency = avg_first_chunk_latency = avg_first_token_latency = avg_prompt_tokens = avg_completion_tokens = -1
+            avg_latency = avg_first_chunk_latency = avg_prompt_tokens = avg_completion_tokens = -1
             avg_time_per_output_token = avg_inter_chunk_latency = qps = -1
             avg_input_token_throughput = avg_output_token_throughput = avg_total_token_throughput = -1
             avg_turns_per_request = avg_cached_percent = estimated_cacheable_percent = avg_decoded_tokens_per_iter = -1
@@ -420,7 +394,6 @@ class MetricsAccumulator:
             total_time=t,
             avg_latency=avg_latency,
             avg_first_chunk_latency=avg_first_chunk_latency,
-            avg_first_token_latency=avg_first_token_latency,
             avg_prompt_tokens=avg_prompt_tokens,
             avg_completion_tokens=avg_completion_tokens,
             avg_time_per_output_token=avg_time_per_output_token,
@@ -464,7 +437,6 @@ class BenchmarkMetrics:
     # --- Latency averages ---
     avg_latency: float = -1
     avg_first_chunk_latency: float = -1
-    avg_first_token_latency: float = -1
     avg_time_per_output_token: float = -1
     avg_inter_chunk_latency: float = -1
 
@@ -528,8 +500,7 @@ class BenchmarkMetrics:
         return {
             Metrics.OUTPUT_TOKEN_THROUGHPUT: round(self.avg_output_token_throughput, r),
             Metrics.TOTAL_TOKEN_THROUGHPUT: round(self.avg_total_token_throughput, r),
-            Metrics.AVERAGE_TIME_TO_FIRST_TOKEN: round(self.avg_first_token_latency * 1000, 2),
-            Metrics.AVERAGE_TIME_TO_FIRST_CHUNK: round(self.avg_first_chunk_latency * 1000, 2),
+            Metrics.AVERAGE_TIME_TO_FIRST_TOKEN: round(self.avg_first_chunk_latency * 1000, 2),
             Metrics.AVERAGE_TIME_PER_OUTPUT_TOKEN: round(self.avg_time_per_output_token * 1000, 2),
             Metrics.AVERAGE_INTER_CHUNK_LATENCY: round(self.avg_inter_chunk_latency * 1000, 2),
             Metrics.AVERAGE_OUTPUT_TOKENS_PER_REQUEST: round(self.avg_completion_tokens, r),

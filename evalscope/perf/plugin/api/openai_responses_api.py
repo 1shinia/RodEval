@@ -115,12 +115,10 @@ class OpenAIResponsesPlugin(DefaultApiPlugin):
                             payload = json.loads(chunk)
                             event_type = payload.get('type')
                             delta = payload.get('delta') or ''
-                            if output.first_chunk_latency == 0.0:
-                                output.first_chunk_latency = timestamp - st
                             if event_type in _DELTA_EVENT_TYPES and delta:
                                 if first_generated_timestamp is None:
                                     first_generated_timestamp = timestamp
-                                    output.first_token_latency = timestamp - st
+                                    output.first_chunk_latency = timestamp - st
                                 elif most_recent_generated_timestamp is not None:
                                     output.inter_chunk_latency.append(
                                         timestamp - most_recent_generated_timestamp
@@ -161,7 +159,6 @@ class OpenAIResponsesPlugin(DefaultApiPlugin):
                 output.completed_time = timestamp
                 output.query_latency = timestamp - st
                 output.first_chunk_latency = output.query_latency
-                output.first_token_latency = output.query_latency
 
                 if isinstance(payload, dict):
                     output.generated_text = response_text_from_dict(payload)

@@ -129,12 +129,9 @@ class RunLoader:
                 cursor = conn.cursor()
                 columns = {r[1] for r in cursor.execute('PRAGMA table_info(result)').fetchall()}
                 icl_col = 'inter_chunk_latencies' if 'inter_chunk_latencies' in columns else 'inter_token_latencies'
-                ttft_expr = (
-                    'first_token_latency' if 'first_token_latency' in columns else 'first_chunk_latency'
-                )
                 cursor.execute(
                     f'SELECT start_time, completed_time, latency, first_chunk_latency, '
-                    f'{ttft_expr} AS first_token_latency, prompt_tokens, completion_tokens, '
+                    f'prompt_tokens, completion_tokens, '
                     f'{icl_col} AS inter_chunk_latencies, time_per_output_token, success FROM result'
                 )
                 for row in cursor.fetchall():
@@ -147,7 +144,6 @@ class RunLoader:
 
                     # DB stores all latency fields in seconds; convert to ms on load.
                     fcl = d.get('first_chunk_latency')
-                    ftl = d.get('first_token_latency')
                     tpot = d.get('time_per_output_token')
                     records.append(
                         RequestRecord(
@@ -155,7 +151,6 @@ class RunLoader:
                             completed_time=float(d.get('completed_time') or 0),
                             latency=float(d.get('latency') or 0),
                             first_chunk_latency=(fcl * 1000) if fcl is not None else None,
-                            first_token_latency=(ftl * 1000) if ftl is not None else None,
                             prompt_tokens=int(d.get('prompt_tokens') or 0),
                             completion_tokens=int(d.get('completion_tokens') or 0),
                             inter_chunk_latencies=[v * 1000 for v in icl],

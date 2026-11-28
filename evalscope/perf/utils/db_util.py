@@ -35,7 +35,6 @@ class DatabaseColumns:
     COMPLETED_TIME = 'completed_time'
     LATENCY = 'latency'
     FIRST_CHUNK_LATENCY = 'first_chunk_latency'
-    FIRST_TOKEN_LATENCY = 'first_token_latency'
     PROMPT_TOKENS = 'prompt_tokens'
     COMPLETION_TOKENS = 'completion_tokens'
     MAX_GPU_MEMORY_COST = 'max_gpu_memory_cost'
@@ -197,7 +196,6 @@ def create_result_table(cursor: sqlite3.Cursor) -> None:
                       {DatabaseColumns.COMPLETED_TIME} REAL,
                       {DatabaseColumns.LATENCY} REAL,
                       {DatabaseColumns.FIRST_CHUNK_LATENCY} REAL,
-                      {DatabaseColumns.FIRST_TOKEN_LATENCY} REAL,
                       {DatabaseColumns.PROMPT_TOKENS} INTEGER,
                       {DatabaseColumns.COMPLETION_TOKENS} INTEGER,
                       {DatabaseColumns.MAX_GPU_MEMORY_COST} REAL,
@@ -217,12 +215,10 @@ def create_result_table(cursor: sqlite3.Cursor) -> None:
 
     # Reconcile old request DBs without requiring a separate migration file.
     existing = {row[1] for row in cursor.execute('PRAGMA table_info(result)').fetchall()}
-    added_first_token = DatabaseColumns.FIRST_TOKEN_LATENCY not in existing
     added_inter_chunk = DatabaseColumns.INTER_CHUNK_LATENCIES not in existing
     additions = {
         DatabaseColumns.REQUEST_ID: 'TEXT',
         DatabaseColumns.INTER_CHUNK_LATENCIES: 'TEXT',
-        DatabaseColumns.FIRST_TOKEN_LATENCY: 'REAL',
         DatabaseColumns.STATUS_CODE: 'INTEGER',
         DatabaseColumns.ERROR: 'TEXT',
         DatabaseColumns.TRACE_ID: 'TEXT',
@@ -238,15 +234,9 @@ def create_result_table(cursor: sqlite3.Cursor) -> None:
         if column not in existing:
             cursor.execute(f'ALTER TABLE result ADD COLUMN {column} {sql_type}')
 
-    # One-time compatibility backfill.  Legacy v1 databases used first chunk
-    # as TTFT and named SSE chunk intervals "inter_token_latencies".  Copy
-    # those values only while migrating the old schema; new v2 rows may
-    # intentionally leave first_token_latency NULL for zero-token responses.
-    if added_first_token:
-        cursor.execute(
-            f'''UPDATE result SET {DatabaseColumns.FIRST_TOKEN_LATENCY} = {DatabaseColumns.FIRST_CHUNK_LATENCY}
-                WHERE {DatabaseColumns.FIRST_TOKEN_LATENCY} IS NULL'''
-        )
+    # One-time compatibility backfill: legacy v1 databases named SSE chunk
+    # intervals "inter_token_latencies".  Copy those values only while
+    # migrating the old schema.
     if added_inter_chunk:
         cursor.execute(
             f'''UPDATE result SET {DatabaseColumns.INTER_CHUNK_LATENCIES} = {DatabaseColumns.INTER_TOKEN_LATENCIES}
@@ -287,7 +277,6 @@ def _benchmark_data_row(benchmark_data: BenchmarkData, *, store_payloads: bool =
         inter_chunk_latencies, inter_chunk_latencies, int(bool(benchmark_data.success)), response_messages,
         benchmark_data.completed_time, benchmark_data.query_latency if benchmark_data.success else None,
         benchmark_data.first_chunk_latency if benchmark_data.success else None,
-        benchmark_data.first_token_latency if benchmark_data.success else None,
         benchmark_data.prompt_tokens, benchmark_data.completion_tokens,
         benchmark_data.max_gpu_memory_cost if benchmark_data.success else None,
         benchmark_data.time_per_output_token if benchmark_data.success else None,
@@ -312,7 +301,6 @@ def insert_benchmark_data_batch(
         DatabaseColumns.INTER_TOKEN_LATENCIES, DatabaseColumns.INTER_CHUNK_LATENCIES,
         DatabaseColumns.SUCCESS, DatabaseColumns.RESPONSE_MESSAGES,
         DatabaseColumns.COMPLETED_TIME, DatabaseColumns.LATENCY, DatabaseColumns.FIRST_CHUNK_LATENCY,
-        DatabaseColumns.FIRST_TOKEN_LATENCY,
         DatabaseColumns.PROMPT_TOKENS, DatabaseColumns.COMPLETION_TOKENS,
         DatabaseColumns.MAX_GPU_MEMORY_COST, DatabaseColumns.TIME_PER_OUTPUT_TOKEN,
         DatabaseColumns.STATUS_CODE, DatabaseColumns.ERROR, DatabaseColumns.TRACE_ID,
@@ -417,14 +405,9 @@ def get_percentile_results(result_db_path: str, api_type: str = None) -> Percent
             if DatabaseColumns.INTER_CHUNK_LATENCIES in available
             else DatabaseColumns.INTER_TOKEN_LATENCIES
         )
-        first_token_expr = (
-            DatabaseColumns.FIRST_TOKEN_LATENCY
-            if DatabaseColumns.FIRST_TOKEN_LATENCY in available
-            else DatabaseColumns.FIRST_CHUNK_LATENCY
-        )
         query_sql = f'''SELECT {DatabaseColumns.START_TIME}, {inter_chunk_col}, {DatabaseColumns.SUCCESS},
                         {DatabaseColumns.COMPLETED_TIME}, {DatabaseColumns.LATENCY},
-                        {DatabaseColumns.FIRST_CHUNK_LATENCY}, {first_token_expr} AS effective_first_token_latency,
+                        {DatabaseColumns.FIRST_CHUNK_LATENCY},
                         {DatabaseColumns.PROMPT_TOKENS}, {DatabaseColumns.COMPLETION_TOKENS},
                         {DatabaseColumns.TIME_PER_OUTPUT_TOKEN}
                         FROM result WHERE {DatabaseColumns.SUCCESS}=1'''
@@ -433,7 +416,7 @@ def get_percentile_results(result_db_path: str, api_type: str = None) -> Percent
         columns = [description[0] for description in cursor.description]
         rows = cursor.fetchall()
 
-    idx_start, idx_icl, idx_success, idx_completed, idx_latency, idx_ttfc, idx_ttft, idx_prompt, idx_completion, idx_tpot = range(10)
+    idx_start, idx_icl, idx_success, idx_completed, idx_latency, idx_ttft, idx_prompt, idx_completion, idx_tpot = range(9)
 
     # Create column index mapping
     col_indices = {col: idx for idx, col in enumerate(columns)}
@@ -463,8 +446,7 @@ def get_percentile_results(result_db_path: str, api_type: str = None) -> Percent
 
         metrics = {
             PercentileMetrics.TTFT: [row[idx_ttft] * 1000 for row in rows if row[idx_ttft] is not None],
-            PercentileMetrics.TTFC: [row[idx_ttfc] * 1000 for row in rows if row[idx_ttfc] is not None],
-            PercentileMetrics.ICL: [v * 1000 for v in inter_token_latencies_all],
+            PercentileMetrics.ITL: [v * 1000 for v in inter_token_latencies_all],
             PercentileMetrics.TPOT: [row[idx_tpot] * 1000 for row in rows if row[idx_tpot] is not None],
             PercentileMetrics.LATENCY: [row[idx_latency] for row in rows],
             PercentileMetrics.INPUT_TOKENS: [row[idx_prompt] for row in rows],
