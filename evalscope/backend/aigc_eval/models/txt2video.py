@@ -30,21 +30,11 @@ class Txt2VideoModel(AIGCModelBase):
             logger.info('Using API adapter: %s', type(self._adapter).__name__)
             return
 
-        try:
-            from diffusers import StableVideoDiffusionPipeline
-        except ImportError:
-            raise ImportError(
-                'diffusers >= 0.25 is required for local txt2video. '
-                'Install with: pip install diffusers'
-            )
-
-        logger.info('Loading video model: %s', self.model_name)
-        self.pipe = StableVideoDiffusionPipeline.from_pretrained(
-            self.model_name,
-            torch_dtype=self._get_dtype(),
+        raise ValueError(
+            '本地文生视频暂不支持：StableVideoDiffusionPipeline 需要参考图片，不能接收文本提示词。'
+            '请配置受支持的视频生成 API；不会下载模型或发起生成请求。'
         )
-        self.pipe = self.pipe.to(self.device)
-        logger.info('Video model loaded successfully')
+
 
     def _get_dtype(self):
         import torch
@@ -134,7 +124,7 @@ class Txt2VideoModel(AIGCModelBase):
             )
             if video_bytes:
                 video_path = self._save_video_bytes(video_bytes, i)
-                frames = self._extract_frames(video_path, max_frames=num_frames)
+                frames = self._extract_frames(video_path, max_frames=4)
                 results.append({
                     'video_path': str(video_path),
                     'frames': frames,
@@ -212,7 +202,9 @@ class Txt2VideoModel(AIGCModelBase):
                 cap.release()
                 return []
 
-            indices = [int(i * total_frames / max_frames) for i in range(min(max_frames, total_frames))]
+            count = min(max_frames, total_frames)
+            # Sample the full timeline, including both endpoints.
+            indices = [round(i * (total_frames - 1) / (count - 1)) for i in range(count)] if count > 1 else [0]
             frames = []
             for idx in indices:
                 cap.set(cv2.CAP_PROP_POS_FRAMES, idx)

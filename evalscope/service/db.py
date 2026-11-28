@@ -1914,6 +1914,10 @@ def upsert_aigc_audio_report(output_dir: str, task_id: str, user_id: int = 1) ->
             missing = [m for m in expected if metric_key_map.get(m) not in metrics]
             if missing:
                 has_errors, error_note = 1, f'missing metric(s): {", ".join(missing)}'
+            elif 'clip_score' in expected and metrics.get('clip_score_failed_samples', 0) > 0:
+                has_errors, error_note = 1, (
+                    f"CLIP score unavailable for {metrics['clip_score_failed_samples']} sample(s)"
+                )
         # Primary score: first expected metric with an actual value.
         for m in expected:
             key = metric_key_map.get(m)

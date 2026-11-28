@@ -374,6 +374,7 @@ export interface AIGCSampleResult {
   video_path?: string
   thumbnail_path: string
   clip_score?: number
+  clip_score_frame_count?: number
   url: string
   video_url?: string
   output_size?: [number, number]
@@ -385,7 +386,7 @@ export interface AIGCReportResponse {
   model: string
   model_type: string
   num_samples: number
-  metrics: Record<string, number>
+  metrics: Record<string, number | Record<string, unknown>>
   generation_time: number
   reference_path?: string
   reference_url?: string

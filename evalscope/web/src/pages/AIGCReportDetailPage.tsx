@@ -47,10 +47,12 @@ export default function AIGCReportDetailPage() {
   const metricsSummary = useMemo<Array<{ label: string; value: string }>>(() => {
     if (!data?.metrics) return []
     return Object.entries(data.metrics)
-      .filter(([key, value]) => data.model_type !== 'img2img' || (typeof value === 'number' && !key.endsWith('_valid_samples')))
+      .filter(([key, value]) => key !== 'clip_score_meta' && typeof value === 'number')
       .map(([key, value]) => ({
-        label: key.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase()),
-        value: typeof value === 'number' ? value.toFixed(4) : String(value),
+        label: key === 'clip_score_valid_samples' ? 'CLIP 有效样本'
+          : key === 'clip_score_failed_samples' ? 'CLIP 失败样本'
+          : key.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase()),
+        value: key.endsWith('_samples') ? String(value) : (value as number).toFixed(4),
       }))
   }, [data])
 
@@ -102,13 +104,14 @@ export default function AIGCReportDetailPage() {
             <p className="text-sm text-[var(--text-muted)]">
               {data.model_type === 'txt2img' ? '文生图' : data.model_type === 'txt2video' ? '文生视频' : '图生图'}
               {' · '}
-              {data.num_samples} 张样本
+              {data.num_samples} {data.model_type === 'txt2video' ? '条视频' : '张图片'}
               {' · '}
-              耗时 {data.generation_time.toFixed(1)}s
+              生成与评分总耗时 {data.generation_time.toFixed(1)}s
             </p>
           </div>
 
           {/* Metrics badges */}
+          {data.metrics?.clip_score_valid_samples === 0 && <span className="text-sm text-[var(--danger)]">CLIP 未评分</span>}
           {metricsSummary.length > 0 && (
             <div className="flex flex-wrap gap-3">
               {metricsSummary.map((m) => (
@@ -211,6 +214,9 @@ function SampleCard({ sample, onClick }: { sample: AIGCSampleResult; onClick: ()
         <p className="text-xs text-[var(--text-muted)] line-clamp-2 mb-1" title={sample.prompt}>
           {sample.prompt}
         </p>
+        {sample.clip_score === undefined && (
+          <p className="text-xs text-[var(--text-muted)]">CLIP：未评分</p>
+        )}
         {sample.clip_score !== undefined && (
           <div className="flex items-center gap-1">
             <span className="text-xs text-[var(--text-dim)]">CLIP:</span>
@@ -218,6 +224,9 @@ function SampleCard({ sample, onClick }: { sample: AIGCSampleResult; onClick: ()
               {sample.clip_score.toFixed(3)}
             </span>
           </div>
+        )}
+        {sample.clip_score_frame_count !== undefined && (
+          <p className="text-xs text-[var(--text-muted)]">评分帧数：{sample.clip_score_frame_count}</p>
         )}
         {sample.output_size && (
           <p className="text-xs text-[var(--text-muted)]">

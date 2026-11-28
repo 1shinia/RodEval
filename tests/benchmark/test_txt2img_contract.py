@@ -17,8 +17,8 @@ def test_txt2img_prompt_dataset_dropdown_only_contains_builtin_image_sets():
     source = FORM_PATH.read_text(encoding='utf-8')
     block = source[source.index('const TEXT_TO_IMAGE_DATASETS'):source.index('const IMAGE_DATASETS')]
 
-    assert "{ value: 'drawbench', label: 'DrawBench (200 prompts)' }" in block
-    assert "{ value: 'parti', label: 'PartiPrompts (150 prompts)' }" in block
+    assert "{ value: 'drawbench', label: 'evalAigcExtra.drawbench' }" in block
+    assert "{ value: 'parti', label: 'evalAigcExtra.parti' }" in block
     assert "value: 'custom'" not in block
     assert "value: ''" not in block
     assert "prompt_dataset: tool !== 'txt2video' && promptDataset !== 'parti' ? 'drawbench' : promptDataset" in source

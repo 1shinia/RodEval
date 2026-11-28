@@ -238,6 +238,31 @@ def serve_file(task_id: str, filename: str):
     return send_file(safe_path)
 
 
+@bp_aigc.route('/prompts/preview', methods=['GET'])
+def preview_aigc_prompts():
+    """Preview the exact built-in prompt selection used by an evaluation."""
+    from evalscope.backend.aigc_eval.datasets.prompt_loader import load_prompts, load_video_prompts
+
+    tool = request.args.get('tool', '')
+    dataset = request.args.get('dataset', '')
+    allowed = {'txt2img': ('drawbench', 'parti'),
+               'txt2video': ('msr_vtt_safe',)}
+    if dataset not in allowed.get(tool, ()):
+        return jsonify({'error': 'Unsupported prompt dataset'}), 400
+    try:
+        limit = int(request.args.get('limit', '1'))
+        seed = int(request.args.get('seed', '42'))
+        if not 1 <= limit <= 10000 or not -(2**53) < seed < 2**53:
+            raise ValueError('Out of range')
+    except ValueError:
+        return jsonify({'error': 'Invalid limit or seed'}), 400
+
+    loader = load_video_prompts if tool == 'txt2video' else load_prompts
+    prompts = loader(dataset, limit=limit,
+                     shuffle=request.args.get('random') == 'true', seed=seed)
+    return jsonify({'prompts': prompts, 'count': len(prompts)})
+
+
 @bp_aigc.route('/benchmarks', methods=['GET'])
 def get_aigc_benchmarks():
     """Get list of AIGC benchmarks."""
@@ -487,6 +512,8 @@ def _build_aigc_config(data: Dict[str, Any], task_id: str) -> Dict[str, Any]:
             'prompt_dataset': data.get('eval', {}).get('prompt_dataset', 'drawbench'),
             'prompt_limit': data.get('eval', {}).get('prompt_limit', 1),
             'custom_prompt': data.get('eval', {}).get('custom_prompt'),
+            'selected_prompts': data.get('eval', {}).get('selected_prompts'),
+            'random_prompt': data.get('eval', {}).get('random_prompt', False),
             'reference_dir': data.get('eval', {}).get('reference_dir'),
             'reference_image': data.get('eval', {}).get('reference_image'),
             'custom_dataset_path': data.get('eval', {}).get('custom_dataset_path'),
@@ -501,6 +528,8 @@ def _build_aigc_config(data: Dict[str, Any], task_id: str) -> Dict[str, Any]:
     if config['tool'] == 'img2img':
         generate = data.get('generate', {})
         config['eval']['reference_image'] = data.get('eval', {}).get('reference_image')
+        if not config['model'].get('api_base') and 'strength' in generate:
+            config['generate']['strength'] = generate['strength']
         if config['model'].get('api_base'):
             for name in ('num_inference_steps', 'guidance_scale', 'seed'):
                 config['generate'][name] = generate.get(name)

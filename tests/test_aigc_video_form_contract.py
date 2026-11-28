@@ -6,6 +6,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 FORM_PATH = REPO_ROOT / 'evalscope/web/src/components/eval/AIGCEvalForm.tsx'
 ADAPTERS_PATH = REPO_ROOT / 'evalscope/backend/aigc_eval/models/adapters.py'
 PROMPT_LOADER_PATH = REPO_ROOT / 'evalscope/backend/aigc_eval/datasets/prompt_loader.py'
+TRANSLATIONS_PATH = REPO_ROOT / 'evalscope/web/src/i18n/translations.ts'
 
 
 def _video_form_branch(source: str) -> str:
@@ -33,9 +34,12 @@ def test_video_form_uses_duration_instead_of_diffusion_or_frame_controls():
     assert "['5', '10']" in source  # wan2.5 只支持 5 或 10 秒
     # 火山的时长/分辨率按模型分档（严格照官方模型列表），不再是写死的 5~15
     assert 'volcengineCapability(model)' in source
-    assert '限支持4～30 秒整数' in source
-    assert '限支持4～15 秒整数' in source
-    assert '限支持2～12 秒整数' in source
+    translations = TRANSLATIONS_PATH.read_text(encoding='utf-8')
+    for key, hint in (('duration4To30', '限支持4～30 秒整数'),
+                      ('duration4To15', '限支持4～15 秒整数'),
+                      ('duration2To12', '限支持2～12 秒整数')):
+        assert f'evalAigcExtra.{key}' in source
+        assert hint in translations
     # 5~15 只允许出现在 OpenAI 兼容分支（透传语义），火山分支里不得再有
     volc_ctx = source[source.index('function volcengineCapability'):source.index('function videoCapability')]
     assert '5～15' not in volc_ctx
@@ -70,10 +74,13 @@ def test_video_provider_specific_controls_are_scoped_to_supported_providers():
     assert '参考视频目录' not in source
     # 百炼地址 + OpenAI 兼容提供商 = 必 404（实测 /video/generations），前端必须拦下
     assert 'needsDashscopeProvider(provider, apiBase)' in source
-    assert '把「API 提供商」选为 DashScope' in source
+    translations = TRANSLATIONS_PATH.read_text(encoding='utf-8')
+    assert "t('evalAigcExtra.dashscopeProviderError')" in source
+    assert '把「API 提供商」选为 DashScope' in translations
     # compatible-mode 是 OpenAI 兼容入口，无视频合成端点（实测 404），必须提示改用 /api/v1
     assert 'compatibleModeVideoBase(apiBase)' in source
-    assert 'compatible-mode 是 OpenAI 兼容入口' in source
+    assert "t('evalAigcExtra.videoBaseError')" in source
+    assert 'compatible-mode 是 OpenAI 兼容入口' in translations
 
 
 def test_video_prompt_dataset_defaults_to_safe_set():
@@ -85,8 +92,8 @@ def test_video_prompt_dataset_defaults_to_safe_set():
     source = FORM_PATH.read_text(encoding='utf-8')
     loader = PROMPT_LOADER_PATH.read_text(encoding='utf-8')
 
-    assert "{ value: 'msr_vtt_safe', label: '内置视频提示词·安全版 (80 prompts)' }" in source
-    assert "{ value: 'msr_vtt', label: '内置视频提示词·原版 (80 prompts)' }" in source
+    assert "{ value: 'msr_vtt_safe', label: 'evalAigcExtra.videoSafe' }" in source
+    assert "{ value: 'msr_vtt', label: 'evalAigcExtra.videoOriginal' }" not in source
     assert "setPromptDataset('msr_vtt_safe')" in source
     assert "setPromptDataset('msr_vtt')" not in source, '默认值不得回退到基线集合'
     assert "'msr_vtt_safe': _SAFE_VIDEO_CATEGORY_ORDER" in loader
@@ -106,7 +113,7 @@ def test_video_dataset_dropdown_has_only_builtin_sets():
     loader = PROMPT_LOADER_PATH.read_text(encoding='utf-8')
     block = source[source.index('const VIDEO_DATASETS'):source.index('const TEXT_TO_IMAGE_METRICS')]
 
-    assert "'msr_vtt_safe'" in block and "'msr_vtt'" in block
+    assert "'msr_vtt_safe'" in block and "'msr_vtt'" not in block
     assert "value: 'custom'" not in block
     assert "value: ''" not in block
     assert "dataset_name == 'custom'" in loader, '后端兼容分支不得一并删除'
@@ -158,9 +165,13 @@ def test_video_capability_table_covers_dashscope_families():
     for tiers in ("['720p', '1080p']", "['480p', '720p', '1080p']",
                   "['480p', '1080p']", "['480p', '720p']", "['720p']"):
         assert tiers in source
-    for hint in ('限支持2～15 秒整数', '该模型只支持 5 或 10 秒',
-                 '该模型时长固定为 5 秒', '限支持3～15 秒整数'):
-        assert hint in source
+    translations = TRANSLATIONS_PATH.read_text(encoding='utf-8')
+    for key, hint in (('duration2To15', '限支持2～15 秒整数'),
+                      ('duration5Or10', '该模型只支持 5 或 10 秒'),
+                      ('duration5', '该模型时长固定为 5 秒'),
+                      ('duration3To15', '限支持3～15 秒整数')):
+        assert f'evalAigcExtra.{key}' in source
+        assert hint in translations
     assert "name.startsWith('kling')" in source
     assert "name.includes('t2v-turbo')" in source
     assert "name.includes('t2v-plus')" in source

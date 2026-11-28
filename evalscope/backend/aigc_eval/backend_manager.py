@@ -95,6 +95,9 @@ class AIGCBackendManager(BackendManager):
         if custom_prompt:
             prompts = [custom_prompt.strip()]
             logger.info(f'Using custom prompt for txt2img: {prompts[0][:80]}...')
+        elif config.eval.selected_prompts:
+            prompts = config.eval.selected_prompts
+            logger.info(f'Using {len(prompts)} explicitly selected prompts')
         else:
             logger.info(f'Loading prompts from: {config.eval.prompt_dataset}')
             prompts = load_prompts(
@@ -102,7 +105,7 @@ class AIGCBackendManager(BackendManager):
                 limit=config.eval.prompt_limit,
                 custom_path=config.eval.custom_dataset_path,
                 shuffle=getattr(config.eval, 'random_prompt', False),
-                seed=config.generate.seed,
+                seed=config.generate.seed if config.generate.seed is not None else 42,
             )
         logger.info(f'Loaded {len(prompts)} prompts')
 
@@ -164,6 +167,7 @@ class AIGCBackendManager(BackendManager):
                         score = compute_clip_score([img], [prompt])
                         sample_result['clip_score'] = score[0]
                     except Exception as e:
+                        sample_result['metric_errors'] = {'clip_score': '文本相关性指标计算失败，请检查服务日志和模型权重'}
                         logger.warning(f'CLIP score computation failed: {e}')
 
                 if 'lpips' in config.eval.metrics:
@@ -178,13 +182,16 @@ class AIGCBackendManager(BackendManager):
             # Compute aggregate metrics
             metrics = {}
             if 'clip_score' in config.eval.metrics:
-                from .metrics.clip_score import CLIP_SCORE_META
-                scores = [r['clip_score'] for r in per_sample_results]
-                metrics['clip_score_mean'] = sum(scores) / len(scores)
-                metrics['clip_score_min'] = min(scores)
-                metrics['clip_score_max'] = max(scores)
-                metrics['clip_score_meta'] = CLIP_SCORE_META  # 口径随结果落盘（0~1 余弦）
-                logger.info(f'CLIP Score: mean={metrics["clip_score_mean"]:.4f}')
+                scores = [r['clip_score'] for r in per_sample_results if 'clip_score' in r]
+                metrics['clip_score_valid_samples'] = len(scores)
+                metrics['clip_score_failed_samples'] = len(per_sample_results) - len(scores)
+                if scores:
+                    from .metrics.clip_score import CLIP_SCORE_META
+                    metrics['clip_score_mean'] = sum(scores) / len(scores)
+                    metrics['clip_score_min'] = min(scores)
+                    metrics['clip_score_max'] = max(scores)
+                    metrics['clip_score_meta'] = CLIP_SCORE_META  # 口径随结果落盘（0~1 余弦）
+                    logger.info(f'CLIP Score: mean={metrics["clip_score_mean"]:.4f}')
 
             if 'lpips' in config.eval.metrics:
                 scores = [r.get('lpips', 0) for r in per_sample_results if 'lpips' in r]
@@ -234,6 +241,9 @@ class AIGCBackendManager(BackendManager):
         if custom_prompt:
             prompts = [custom_prompt.strip()]
             logger.info(f'Using custom prompt for txt2video: {prompts[0][:80]}...')
+        elif config.eval.selected_prompts:
+            prompts = config.eval.selected_prompts
+            logger.info(f'Using {len(prompts)} explicitly selected prompts')
         else:
             logger.info(f'Loading video prompts from: {config.eval.prompt_dataset}')
             prompts = load_video_prompts(
@@ -241,7 +251,7 @@ class AIGCBackendManager(BackendManager):
                 limit=config.eval.prompt_limit,
                 custom_path=config.eval.custom_dataset_path,
                 shuffle=getattr(config.eval, 'random_prompt', False),
-                seed=config.generate.seed,
+                seed=config.generate.seed if config.generate.seed is not None else 42,
             )
         logger.info(f'Loaded {len(prompts)} prompts')
 
@@ -292,6 +302,7 @@ class AIGCBackendManager(BackendManager):
 
                 # Extract and save frames
                 frames = result.get('frames', [])
+                sample_result['clip_score_frame_count'] = 0
                 if frames:
                     frame_paths = []
                     for fi, frame in enumerate(frames[:min(len(frames), 4)]):
@@ -309,13 +320,20 @@ class AIGCBackendManager(BackendManager):
                         try:
                             from .metrics.clip_score import compute_clip_score
 
-                            # Use first 4 frames for CLIP score
-                            eval_frames = frames[:min(len(frames), 4)]
+                            # Video decoder selects up to four frames spread across the full duration.
+                            eval_frames = frames
                             scores = compute_clip_score(eval_frames, [prompt] * len(eval_frames))
                             sample_result['clip_score'] = sum(scores) / len(scores)
                             sample_result['clip_scores_per_frame'] = scores
+                            sample_result['clip_score_frame_count'] = len(scores)
                         except Exception as e:
+                            sample_result['metric_errors'] = {'clip_score': '视频文本相关性指标计算失败，请检查服务日志'}
                             logger.warning(f'CLIP score computation failed: {e}')
+
+                elif 'clip_score' in config.eval.metrics:
+                    sample_result['clip_score_frame_count'] = 0
+                    sample_result['metric_errors'] = {'clip_score': '未能从视频抽帧，无法评分；请检查视频文件和 OpenCV 依赖'}
+                    logger.warning('No video frames extracted for sample %d; CLIP score unavailable', i)
 
                 per_sample_results.append(sample_result)
                 progress.update(i + 1)
@@ -326,9 +344,11 @@ class AIGCBackendManager(BackendManager):
             # Compute aggregate metrics
             metrics = {}
             if 'clip_score' in config.eval.metrics:
-                from .metrics.clip_score import CLIP_SCORE_META
-                scores = [r.get('clip_score', 0) for r in per_sample_results if 'clip_score' in r]
+                scores = [r['clip_score'] for r in per_sample_results if 'clip_score' in r]
+                metrics['clip_score_valid_samples'] = len(scores)
+                metrics['clip_score_failed_samples'] = len(per_sample_results) - len(scores)
                 if scores:
+                    from .metrics.clip_score import CLIP_SCORE_META
                     metrics['clip_score_mean'] = sum(scores) / len(scores)
                     metrics['clip_score_meta'] = CLIP_SCORE_META  # 口径随结果落盘（0~1 余弦）
                     logger.info(f'CLIP Score: mean={metrics["clip_score_mean"]:.4f}')
@@ -428,6 +448,7 @@ class AIGCBackendManager(BackendManager):
                     seed=config.generate.seed + i if config.generate.seed is not None else None,
                     prompt_extend=getattr(config.generate, 'prompt_extend', None),
                     watermark=getattr(config.generate, 'watermark', None),
+                    strength=config.generate.strength,
                 )[0]
 
                 # Save image
@@ -467,6 +488,7 @@ class AIGCBackendManager(BackendManager):
             if 'clip_score' in config.eval.metrics:
                 scores = [r['clip_score'] for r in per_sample_results if 'clip_score' in r]
                 metrics['clip_score_valid_samples'] = len(scores)
+                metrics['clip_score_failed_samples'] = len(per_sample_results) - len(scores)
                 if scores:
                     from .metrics.clip_score import CLIP_SCORE_META
                     metrics['clip_score_mean'] = sum(scores) / len(scores)

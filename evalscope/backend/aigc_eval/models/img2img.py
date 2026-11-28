@@ -126,6 +126,7 @@ class Img2ImgModel(AIGCModelBase):
             prompts, reference_images,
             width, height, num_inference_steps,
             guidance_scale, negative_prompt, seed,
+            strength=kwargs.get('strength'),
         )
 
     def _generate_local(
@@ -138,6 +139,7 @@ class Img2ImgModel(AIGCModelBase):
         guidance_scale: float,
         negative_prompt: str,
         seed: int,
+        strength: Optional[float] = None,
     ) -> List[Image.Image]:
         """Generate images using local diffusers Img2Img pipeline."""
         import torch
@@ -156,6 +158,7 @@ class Img2ImgModel(AIGCModelBase):
             result = self.pipe(
                 prompt=prompt,
                 image=init_image,
+                strength=0.8 if strength is None else strength,
                 num_inference_steps=num_inference_steps,
                 guidance_scale=guidance_scale,
                 negative_prompt=negative_prompt if negative_prompt else None,

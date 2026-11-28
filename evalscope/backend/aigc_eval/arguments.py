@@ -1,5 +1,5 @@
 """Pydantic configuration classes for AIGC evaluation."""
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 from typing import List, Literal, Optional
 
 
@@ -60,6 +60,7 @@ class AIGCGenerateConfig(BaseArgument):
     num_inference_steps: Optional[int] = Field(50, ge=1, le=200, description='Number of inference steps')
     guidance_scale: Optional[float] = Field(7.5, ge=1.0, le=30.0, description='Guidance scale (CFG)')
     negative_prompt: str = Field('', description='Negative prompt')
+    strength: Optional[float] = Field(None, gt=0, le=1, description='Local img2img edit strength only')
     seed: Optional[int] = Field(42, description='Random seed')
 
     # Video-specific parameters
@@ -82,7 +83,18 @@ class AIGCEvalConfig(BaseArgument):
     )
     prompt_limit: int = Field(1, ge=1, le=10000, description='Number of prompts to evaluate')
     custom_prompt: Optional[str] = Field(None, description='Custom prompt for img2img (takes priority over dataset)')
+    selected_prompts: Optional[List[str]] = Field(None, max_length=10000, description='Explicit prompts in execution order')
     random_prompt: bool = Field(False, description='Randomly shuffle prompts before taking limit')
+
+    @field_validator('selected_prompts')
+    @classmethod
+    def validate_selected_prompts(cls, prompts):
+        if prompts is not None:
+            if not prompts or any(not text.strip() for text in prompts):
+                raise ValueError('Selected prompts must contain non-empty text')
+            return list(dict.fromkeys(text.strip() for text in prompts))
+        return prompts
+
     reference_dir: Optional[str] = Field(None, description='Reference image directory for FID calculation')
     custom_dataset_path: Optional[str] = Field(None, description='Path to custom prompt file (one prompt per line)')
     output_dir: str = Field('', description='Output directory for generated media')
@@ -107,9 +119,9 @@ class AIGCToolConfig(BaseArgument):
         elif tool == 'img2img':
             data = dict(data)
             generate = dict(data.get('generate') or {})
-            if 'strength' in generate:
-                raise ValueError('图生图不支持 strength 参数')
             api_mode = isinstance(model, dict) and bool(model.get('api_base'))
+            if api_mode and 'strength' in generate:
+                raise ValueError('API 图生图不支持 strength 参数')
             if api_mode:
                 for name in ('num_inference_steps', 'guidance_scale', 'seed'):
                     generate.setdefault(name, None)

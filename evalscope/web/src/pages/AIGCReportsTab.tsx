@@ -30,13 +30,13 @@ const defaultFilters: ReportFilters = {
   models: [],
   datasets: [],
   scoreMin: 0,
-  scoreMax: 100,
+  scoreMax: 1,
   sortBy: 'time',
   sortOrder: 'desc',
 }
 
-function primaryScore(r: AIGCReportSummary): number {
-  return r.clip_score_mean ?? r.lpips_mean ?? 0
+function primaryScore(r: AIGCReportSummary): number | null {
+  return r.clip_score_mean ?? r.lpips_mean ?? null
 }
 
 export default function AIGCReportsTab() {
@@ -103,6 +103,8 @@ export default function AIGCReportsTab() {
     }
     list = list.filter((r) => {
       const s = primaryScore(r)
+      // Keep unscored runs visible with the default range; never treat missing as zero.
+      if (s === null) return filters.scoreMin === 0 && filters.scoreMax === 1
       return s >= filters.scoreMin && s <= filters.scoreMax
     })
     const desc = filters.sortOrder === 'desc'
@@ -236,7 +238,7 @@ export default function AIGCReportsTab() {
                       <div className="flex flex-col gap-0.5 items-end">
                         {report.clip_score_mean != null && <span className="text-[var(--accent)]">CLIP: {report.clip_score_mean.toFixed(2)}</span>}
                         {report.lpips_mean != null && <span className="text-[var(--text)]">{t('reports.referenceDistance')}: {report.lpips_mean.toFixed(4)}</span>}
-                        {report.clip_score_mean == null && report.lpips_mean == null && <span className="text-[var(--text-dim)]">-</span>}
+                        {report.clip_score_mean == null && report.lpips_mean == null && <span className="text-[var(--text-dim)]">未评分</span>}
                         {report.has_errors ? (
                           <span
                             title={report.error_note || t('reports.incompleteResult')}

@@ -3,6 +3,7 @@ import { useLocale } from '@/contexts/LocaleContext'
 import Button from '@/components/ui/Button'
 import FormField from '@/components/ui/FormField'
 import { FORM_INPUT_CLASS } from '@/components/ui/formStyles'
+import { api } from '@/api/client'
 
 interface Props {
   onSubmit: (config: Record<string, unknown>) => void
@@ -23,7 +24,6 @@ const IMAGE_DATASETS = [
 const VIDEO_DATASETS = [
   // 安全版为默认：同条数/同类别，仅把版权·危险·未成年语义换成同类中性场景，并前置零风险场景
   { value: 'msr_vtt_safe', label: 'evalAigcExtra.videoSafe' },
-  { value: 'msr_vtt', label: 'evalAigcExtra.videoOriginal' },
   // 视频不再暴露「自定义数据集 / 不使用」：单条提示词走上方的「自定义提示词」，
   // 后端仍兼容 custom / 空值（历史任务配置与 API 直连可复现）
 ]
@@ -229,6 +229,10 @@ export default function AIGCEvalForm({ onSubmit, disabled }: Props) {
 
   const handleToolChange = (newTool: AIGCTool) => {
     setTool(newTool)
+    setSelectedPrompt([])
+    setPromptSearch('')
+    setPromptPage(0)
+    setCatalogError(false)
     if (newTool !== 'txt2video' && provider === 'volcengine') setProvider('openai')
     if (newTool === 'txt2video') {
       setPromptDataset('msr_vtt_safe')
@@ -304,7 +308,64 @@ export default function AIGCEvalForm({ onSubmit, disabled }: Props) {
   const [promptDataset, setPromptDataset] = useState('drawbench')
   const [promptLimit, setPromptLimit] = useState('1')
   const [randomPrompt, setRandomPrompt] = useState(false)
+  const [preview, setPreview] = useState<{ key: string; prompts: string[] } | null>(null)
+  const [promptSearch, setPromptSearch] = useState('')
+  const [promptPage, setPromptPage] = useState(0)
+  const [promptCatalog, setPromptCatalog] = useState<{ key: string; prompts: string[] } | null>(null)
+  const [catalogError, setCatalogError] = useState(false)
+  const [catalogRetry, setCatalogRetry] = useState(0)
+  const [selectedPrompt, setSelectedPrompt] = useState<{ key: string; index: number; text: string }[]>([])
+  const catalogKey = JSON.stringify([tool, promptDataset])
+  const activePrompts = selectedPrompt.filter(item => item.key === catalogKey)
+  const catalog = promptCatalog?.key === catalogKey ? promptCatalog.prompts : null
+  const matchingPrompts = (catalog ?? []).map((text, index) => ({ text, index }))
+    .filter(({ text }) => text.toLowerCase().includes(promptSearch.trim().toLowerCase()))
+  const pageCount = Math.max(1, Math.ceil(matchingPrompts.length / 20))
+  const currentPage = Math.min(promptPage, pageCount - 1)
+  const pagePrompts = matchingPrompts.slice(currentPage * 20, (currentPage + 1) * 20)
+
+  useEffect(() => {
+    if (tool === 'img2img') return
+    let active = true
+    api<{ prompts: string[] }>('/api/v1/aigc/prompts/preview', {
+      tool, dataset: promptDataset, limit: 10000, random: false, seed: 42,
+    }).then(result => {
+      if (active) { setPromptCatalog({ key: catalogKey, prompts: result.prompts }); setCatalogError(false) }
+    }).catch(() => { if (active) setCatalogError(true) })
+    return () => { active = false }
+  }, [tool, promptDataset, catalogKey, catalogRetry])
+
+  const [previewLoading, setPreviewLoading] = useState(false)
+  const [previewError, setPreviewError] = useState('')
   const [metrics, setMetrics] = useState<string[]>(['clip_score'])
+
+  // Image API seed may be omitted; the backend uses 42 for prompt sampling in that case.
+  const promptSeed = tool === 'txt2video'
+    ? (videoCap.seed ? Number(seed) || 42 : 42)
+    : (imageSeed === '' ? 42 : Number(imageSeed))
+  const previewKey = JSON.stringify([tool, promptDataset, promptLimit, randomPrompt, promptSeed])
+  const selectedPrompts = preview?.key === previewKey ? preview.prompts : null
+
+  const loadPreview = async () => {
+    const limit = Number(promptLimit)
+    if (!Number.isInteger(limit) || limit < 1 || limit > 10000 || !Number.isSafeInteger(promptSeed)) {
+      setPreviewError(t('evalAigcExtra.previewInvalid'))
+      return
+    }
+    const key = previewKey
+    setPreviewLoading(true)
+    setPreviewError('')
+    try {
+      const result = await api<{ prompts: string[]; count: number }>('/api/v1/aigc/prompts/preview', {
+        tool, dataset: promptDataset, limit, random: randomPrompt, seed: promptSeed,
+      })
+      setPreview({ key, prompts: result.prompts })
+    } catch {
+      setPreviewError(t('evalAigcExtra.previewFailed'))
+    } finally {
+      setPreviewLoading(false)
+    }
+  }
 
   const [errors, setErrors] = useState<Record<string, string>>({})
 
@@ -498,6 +559,10 @@ export default function AIGCEvalForm({ onSubmit, disabled }: Props) {
     }
     if (customPrompt.trim()) {
       evalConfig.custom_prompt = customPrompt.trim()
+    } else if (tool !== 'img2img' && activePrompts.length) {
+      evalConfig.selected_prompts = activePrompts.map(item => item.text)
+      evalConfig.prompt_limit = activePrompts.length
+      evalConfig.random_prompt = false
     }
 
     onSubmit({
@@ -679,8 +744,14 @@ export default function AIGCEvalForm({ onSubmit, disabled }: Props) {
       </h4>
 
       {tool !== 'img2img' && (<>
+      {customPrompt.trim() && (
+        <div className="rounded-xl border border-[var(--border-md)] bg-[var(--bg-secondary)] p-4 text-sm text-[var(--text)]">
+          <p className="font-medium mb-2">{t('evalAigcExtra.customPreviewTitle')}</p>
+          <p className="whitespace-pre-wrap break-words">{customPrompt.trim()}</p>
+        </div>
+      )}
       <FormField label={t('aigc.promptDataset')}>
-        <select value={promptDataset} onChange={e => setPromptDataset(e.target.value)} className={FORM_INPUT_CLASS}>
+        <select value={promptDataset} disabled={!!customPrompt.trim()} onChange={e => { setPromptDataset(e.target.value); setSelectedPrompt([]); setPromptSearch(''); setPromptPage(0); setCatalogError(false) }} className={FORM_INPUT_CLASS}>
           {(tool === 'txt2video' ? VIDEO_DATASETS : tool === 'txt2img' ? TEXT_TO_IMAGE_DATASETS : IMAGE_DATASETS).map(ds => (
             <option key={ds.value} value={ds.value}>{t(ds.label)}</option>
           ))}
@@ -689,19 +760,89 @@ export default function AIGCEvalForm({ onSubmit, disabled }: Props) {
 
 
 
-      <FormField label={t('aigc.promptLimit')}>
+      {!activePrompts.length && <FormField label={t('aigc.promptLimit')}>
         <div className="flex items-center gap-3">
-          <input type="number" value={promptLimit}
+          <input type="number" value={promptLimit} disabled={!!customPrompt.trim()}
             onChange={e => setPromptLimit(e.target.value.replace(/[^0-9]/g, ''))}
             className={FORM_INPUT_CLASS + ' flex-1'} placeholder="100" />
           <label className="flex items-center gap-1.5 text-sm text-[var(--text)] whitespace-nowrap cursor-pointer">
-            <input type="checkbox" checked={randomPrompt}
+            <input type="checkbox" checked={randomPrompt} disabled={!!customPrompt.trim()}
               onChange={e => setRandomPrompt(e.target.checked)}
               className="accent-[var(--accent)]" />
             {t('evalAigcExtra.randomSample')}
           </label>
         </div>
-      </FormField>
+      </FormField>}
+      <div className="rounded-xl border border-[var(--border-md)] p-4 space-y-3">
+        <p className="text-sm font-medium text-[var(--text)]">{t('evalAigcExtra.browseTitle')}</p>
+        <input className={FORM_INPUT_CLASS} value={promptSearch}
+          onChange={e => { setPromptSearch(e.target.value); setPromptPage(0) }}
+          placeholder={t('evalAigcExtra.searchPrompts')} aria-label={t('evalAigcExtra.searchPrompts')} />
+        {catalogError ? <div role="alert" className="text-sm text-[var(--danger)]">
+          {t('evalAigcExtra.previewFailed')}
+          <button type="button" onClick={() => { setCatalogError(false); setCatalogRetry(v => v + 1) }} className="ml-3 text-[var(--accent)]">{t('evalAigcExtra.retry')}</button>
+        </div> : !catalog ? <p role="status" className="text-sm text-[var(--text-muted)]">{t('evalAigcExtra.previewLoading')}</p> : <>
+          <select className={FORM_INPUT_CLASS} aria-label={t('evalAigcExtra.selectPrompt')}
+            disabled={!!customPrompt.trim()} value=""
+            onChange={e => {
+              if (e.target.value === '') return
+              const index = Number(e.target.value)
+              if (!activePrompts.some(item => item.text === catalog[index])) {
+                setSelectedPrompt([...activePrompts, { key: catalogKey, index, text: catalog[index] }])
+              }
+            }}>
+            <option value="">{t('evalAigcExtra.selectPrompt')}</option>
+            {pagePrompts.map(({ text, index }) => (
+              <option key={index} value={index} disabled={activePrompts.some(item => item.text === text)}>{index + 1}. {text}</option>
+            ))}
+          </select>
+          {!matchingPrompts.length && <p className="text-sm text-[var(--text-muted)]">{t('evalAigcExtra.noPrompts')}</p>}
+          <div className="flex items-center gap-3 text-sm text-[var(--text-muted)]">
+            <button type="button" disabled={currentPage === 0} onClick={() => setPromptPage(currentPage - 1)} className="disabled:opacity-40">{t('evalAigcExtra.previous')}</button>
+            <span>{matchingPrompts.length ? `${currentPage * 20 + 1}–${Math.min((currentPage + 1) * 20, matchingPrompts.length)} / ${matchingPrompts.length}` : '0'}</span>
+            <button type="button" disabled={currentPage + 1 >= pageCount} onClick={() => setPromptPage(currentPage + 1)} className="disabled:opacity-40">{t('evalAigcExtra.next')}</button>
+          </div>
+        </>}
+        {!!activePrompts.length && <div className="rounded-lg border border-[var(--accent)] p-3 text-sm text-[var(--text)]">
+          <div className="flex items-center justify-between gap-3">
+            <span className="font-medium">{t('evalAigcExtra.selectedPrompt', { count: activePrompts.length })}</span>
+            <button type="button" onClick={() => setSelectedPrompt([])} disabled={!!customPrompt.trim()} className="text-[var(--accent)] disabled:opacity-40">{t('evalAigcExtra.clearSelection')}</button>
+          </div>
+          <div className="mt-2 flex flex-wrap gap-2">
+            {activePrompts.map(item => <div key={item.index} className="flex max-w-full items-start gap-2 rounded-lg border border-[var(--border-md)] bg-white p-2">
+              <span className="min-w-0 whitespace-pre-wrap break-words">{item.index + 1}. {item.text}</span>
+              <button type="button" disabled={!!customPrompt.trim()} aria-label={t('evalAigcExtra.removePrompt', { index: item.index + 1 })}
+                onClick={() => setSelectedPrompt(activePrompts.filter(prompt => prompt.index !== item.index))}
+                className="shrink-0 text-[var(--text-muted)] disabled:opacity-40">×</button>
+            </div>)}
+          </div>
+          {!!customPrompt.trim() && <p className="mt-2 text-[var(--text-muted)]">{t('evalAigcExtra.selectionPaused')}</p>}
+        </div>}
+      </div>
+      {!customPrompt.trim() && !activePrompts.length && <div className="rounded-xl border border-[var(--border-md)] bg-[var(--bg-secondary)] p-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <p className="text-sm font-medium text-[var(--text)]">{t('evalAigcExtra.previewTitle')}</p>
+            <p className="text-xs text-[var(--text-muted)] mt-1">{t('evalAigcExtra.previewHint', { mode: randomPrompt ? t('evalAigcExtra.randomMode') : t('evalAigcExtra.orderedMode'), seed: promptSeed })}</p>
+          </div>
+          <button type="button" onClick={loadPreview} disabled={previewLoading}
+            className="rounded-lg border border-[var(--border-md)] bg-white px-3 py-2 text-sm font-medium text-[var(--text)] hover:border-[var(--accent)] disabled:opacity-50">
+            {previewLoading ? t('evalAigcExtra.previewLoading') : t('evalAigcExtra.previewAction')}
+          </button>
+        </div>
+        {previewError && <p className="text-sm text-[var(--danger)] mt-3">{previewError}</p>}
+        {selectedPrompts && (<>
+          <p className="text-xs text-[var(--text-muted)] mt-3">{t('evalAigcExtra.previewCount', { count: selectedPrompts.length })}</p>
+          <ol className="mt-2 max-h-64 overflow-y-auto divide-y divide-[var(--border-md)]">
+            {selectedPrompts.map((text, index) => (
+              <li key={index} className="flex gap-3 py-2 text-sm text-[var(--text)]">
+                <span className="shrink-0 tabular-nums text-[var(--text-muted)]">{index + 1}.</span>
+                <span className="whitespace-pre-wrap break-words min-w-0">{text}</span>
+              </li>
+            ))}
+          </ol>
+        </>)}
+      </div>}
       </>)}
 
       <FormField label={t('aigc.metrics')}>

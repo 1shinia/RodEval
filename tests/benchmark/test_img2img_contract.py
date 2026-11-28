@@ -94,7 +94,7 @@ def test_gateway_does_not_add_strength_default(tmp_path):
             'model_name_or_path': 'gateway', 'provider': 'openai', 'api_base': 'https://example.com/v1',
         }, 'eval': {'output_dir': str(tmp_path)},
     })
-    assert not hasattr(cfg.generate, 'strength')
+    assert cfg.generate.strength is None
     assert cfg.generate.num_inference_steps is None
     assert cfg.generate.guidance_scale is None
     assert cfg.generate.seed is None
@@ -110,7 +110,7 @@ def test_service_omits_gateway_strength(tmp_path, monkeypatch):
         }
         built = aigc._build_aigc_config(payload, provider)
         parsed = AIGCToolConfig.model_validate(built)
-        assert not hasattr(parsed.generate, 'strength')
+        assert parsed.generate.strength is None
         assert parsed.generate.num_inference_steps == 13
         assert parsed.generate.guidance_scale == 3
         assert parsed.generate.seed == 0
@@ -118,7 +118,7 @@ def test_service_omits_gateway_strength(tmp_path, monkeypatch):
 
 def test_img2img_excludes_dataset_controls_and_payload():
     source = (Path(__file__).resolve().parents[2] / 'evalscope/web/src/components/eval/AIGCEvalForm.tsx').read_text()
-    controls = source.split("{tool !== 'img2img' && (<>", 1)[1].split('</>)}', 1)[0]
+    controls = source.split("{tool !== 'img2img' && (", 1)[1].split("{t('aigc.metrics')}", 1)[0]
     assert "t('aigc.promptDataset')" in controls
     assert "t('aigc.promptLimit')" in controls
     assert 'checked={randomPrompt}' in controls
